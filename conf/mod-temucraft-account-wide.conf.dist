@@ -58,6 +58,17 @@ Temucraft.AccountWide.Mounts.GroundRiding = 75
 Temucraft.AccountWide.Mounts.FlyingRiding = 225
 
 #
+#    Temucraft.AccountWide.Mounts.OwnFactionOnly
+#        Description: Mounts from the account only go to characters of the mount's faction: a Horde character
+#                     doesn't get an Alliance-only mount (racial mounts, faction vendor mounts) from an Alliance
+#                     character of the same account, and the reverse. Neutral mounts go to everyone. Mounts a
+#                     character already has are kept. Also stops random bots (their accounts hold both factions)
+#                     from getting the other side's mounts.
+#        Default:     1
+
+Temucraft.AccountWide.Mounts.OwnFactionOnly = 1
+
+#
 #    Temucraft.AccountWide.LockedTrainers
 #        Description: Trainers in mod_temucraft_locked_trainer stay closed until any character of the account has
 #                     done their quest. GMs are never turned away.

@@ -60,8 +60,79 @@ namespace
     {
         bool mounts = true, pets = true, recipes = true, taxi = true, titles = true, trainers = true, vanity = true, announce = true;
         bool mountsNeedRiding = true;
+        bool mountsOwnFaction = true;
         uint32 groundRiding = 75, flyingRiding = 225;
     } acfg;
+
+    // Who may ride a mount spell (Temucraft.AccountWide.Mounts.OwnFactionOnly): 1 Alliance, 2 Horde, 3 both. A mount
+    // is one faction's only when every item that teaches or casts it is (faction flag, allowed races, reputation).
+    // Built at startup; mounts no item names count as neutral.
+    std::unordered_map<uint32, uint8> mountTeams;
+
+    uint8 TeamsOfRaces(uint32 raceMask)
+    {
+        if (!raceMask || raceMask == uint32(-1))
+            return 3;
+        uint8 mask = 0;
+        for (uint32 race = 1; race <= 32 && race < sChrRacesStore.GetNumRows(); ++race)
+            if ((raceMask & (1u << (race - 1))) && sChrRacesStore.LookupEntry(race))
+                mask |= Player::TeamIdForRace(race) == TEAM_HORDE ? 2 : 1;
+        return mask ? mask : 3;
+    }
+
+    uint8 TeamsOfReputation(uint32 factionId)
+    {
+        for (uint32 depth = 0; factionId && depth < 8; ++depth)
+        {
+            if (factionId == 469 || factionId == 891 || factionId == 1037)
+                return 1;
+            if (factionId == 67 || factionId == 892 || factionId == 1052)
+                return 2;
+            FactionEntry const* faction = sFactionStore.LookupEntry(factionId);
+            if (!faction)
+                break;
+            factionId = faction->team;
+        }
+        return 3;
+    }
+
+    void BuildMountTeams()
+    {
+        mountTeams.clear();
+        for (auto const& [entry, proto] : *sObjectMgr->GetItemTemplateStore())
+        {
+            uint8 teams = 3;
+            if (proto.HasFlag2(ITEM_FLAG2_FACTION_HORDE))
+                teams &= 2;
+            if (proto.HasFlag2(ITEM_FLAG2_FACTION_ALLIANCE))
+                teams &= 1;
+            teams &= TeamsOfRaces(proto.AllowableRace);
+            if (proto.RequiredReputationFaction)
+                teams &= TeamsOfReputation(proto.RequiredReputationFaction);
+            if (!teams)
+                teams = 3;
+            for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+            {
+                int32 spellId = proto.Spells[i].SpellId;
+                if (spellId <= 0 || spellId == 483 || spellId == 55884)
+                    continue;
+                SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+                if (!info || !info->HasAura(SPELL_AURA_MOUNTED))
+                    continue;
+                auto [itr, added] = mountTeams.emplace(uint32(spellId), teams);
+                if (!added)
+                    itr->second |= teams;
+            }
+        }
+    }
+
+    bool IsOtherFactionMount(Player* player, uint32 spellId)
+    {
+        if (!acfg.mountsOwnFaction)
+            return false;
+        auto itr = mountTeams.find(spellId);
+        return itr != mountTeams.end() && !(itr->second & (player->GetTeamId(true) == TEAM_HORDE ? 2 : 1));
+    }
 
     // Riding skill a mount from the account needs: flying mounts the flying skill, the others the first rank
     uint32 RidingNeeded(uint32 spellId)
@@ -178,6 +249,8 @@ namespace
             return false;
         if (kind == KIND_MOUNT && !HasRidingFor(player, spellId))
             return false;     // taught once the character has trained the riding it needs
+        if (kind == KIND_MOUNT && IsOtherFactionMount(player, spellId))
+            return false;     // the other faction's mount (Mounts.OwnFactionOnly)
         if (kind == KIND_RECIPE)
         {
             if (!player->HasSkill(ability->SkillLine) || player->GetSkillValue(ability->SkillLine) < ability->MinSkillLineRank)
@@ -465,12 +538,14 @@ public:
         acfg.vanity = sConfigMgr->GetOption<bool>("Temucraft.AccountWide.Vanity", true);
         acfg.announce = sConfigMgr->GetOption<bool>("Temucraft.AccountWide.Announce", true);
         acfg.mountsNeedRiding = sConfigMgr->GetOption<bool>("Temucraft.AccountWide.Mounts.NeedRiding", true);
+        acfg.mountsOwnFaction = sConfigMgr->GetOption<bool>("Temucraft.AccountWide.Mounts.OwnFactionOnly", true);
         acfg.groundRiding = sConfigMgr->GetOption<uint32>("Temucraft.AccountWide.Mounts.GroundRiding", 75);
         acfg.flyingRiding = sConfigMgr->GetOption<uint32>("Temucraft.AccountWide.Mounts.FlyingRiding", 225);
     }
 
     void OnStartup() override
     {
+        BuildMountTeams();
         lockedTrainers.clear();
         unlockQuests.clear();
         if (QueryResult r = WorldDatabase.Query("SELECT `entry`, `quest`, `hint` FROM `mod_temucraft_locked_trainer`"))
