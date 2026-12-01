@@ -30,6 +30,9 @@
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "Player.h"
+#include "Spell.h"
+#include "TemucraftPlayerSettings.h"
+#include "GameTime.h"
 #include "ScriptMgr.h"
 #include "ScriptedGossip.h"
 #include "SpellInfo.h"
@@ -61,6 +64,7 @@ namespace
         bool mounts = true, pets = true, recipes = true, taxi = true, titles = true, trainers = true, vanity = true, announce = true;
         bool mountsNeedRiding = true;
         bool mountsOwnFaction = true;
+        bool botsOwnFaction = true;   // Playerbots.OwnFactionMountsOnly (mod-playerbots' switch, read from the same config)
         uint32 groundRiding = 75, flyingRiding = 225;
     } acfg;
 
@@ -133,6 +137,30 @@ namespace
         auto itr = mountTeams.find(spellId);
         return itr != mountTeams.end() && !(itr->second & (player->GetTeamId(true) == TEAM_HORDE ? 2 : 1));
     }
+
+    // Bots are sessions without a socket (mod-playerbots)
+    bool IsBotSession(Player const* player)
+    {
+        WorldSession* session = player->GetSession();
+        return session && session->IsSocketClosed();
+    }
+
+    // Summoning this mount is refused: it is only the other faction's, and neither the player's choice (the player
+    // setting "Ride the other faction's mounts I own") nor the server lets it through
+    bool RefuseMount(Player* player, uint32 spellId)
+    {
+        auto itr = mountTeams.find(spellId);
+        if (itr == mountTeams.end() || (itr->second & (player->GetTeamId(true) == TEAM_HORDE ? 2 : 1)))
+            return false;   // neutral, or the player's own faction
+        if (IsBotSession(player))
+            return acfg.botsOwnFaction;
+        return acfg.mountsOwnFaction && !TemucraftPlayerAllowsOtherFactionMounts(player);
+    }
+
+    struct MountRefusedNote : DataMap::Base
+    {
+        uint64 lastMs = 0;
+    };
 
     // Riding skill a mount from the account needs: flying mounts the flying skill, the others the first rank
     uint32 RidingNeeded(uint32 spellId)
@@ -539,6 +567,7 @@ public:
         acfg.announce = sConfigMgr->GetOption<bool>("Temucraft.AccountWide.Announce", true);
         acfg.mountsNeedRiding = sConfigMgr->GetOption<bool>("Temucraft.AccountWide.Mounts.NeedRiding", true);
         acfg.mountsOwnFaction = sConfigMgr->GetOption<bool>("Temucraft.AccountWide.Mounts.OwnFactionOnly", true);
+        acfg.botsOwnFaction = sConfigMgr->GetOption<bool>("Playerbots.OwnFactionMountsOnly", true, false);
         acfg.groundRiding = sConfigMgr->GetOption<uint32>("Temucraft.AccountWide.Mounts.GroundRiding", 75);
         acfg.flyingRiding = sConfigMgr->GetOption<uint32>("Temucraft.AccountWide.Mounts.FlyingRiding", 225);
     }
@@ -671,8 +700,39 @@ public:
     }
 };
 
+// Summoning a mount only the other faction may ride is refused (players: Temucraft.AccountWide.Mounts.OwnFactionOnly
+// unless they chose otherwise in the player settings; bots: Playerbots.OwnFactionMountsOnly)
+class TemucraftAccountCollections_MountCheck : public AllSpellScript
+{
+public:
+    TemucraftAccountCollections_MountCheck() : AllSpellScript("TemucraftAccountCollections_MountCheck",
+        { ALLSPELLHOOK_ON_SPELL_CHECK_CAST }) { }
+
+    void OnSpellCheckCast(Spell* spell, bool strict, SpellCastResult& res) override
+    {
+        if (res != SPELL_CAST_OK || (!acfg.mountsOwnFaction && !acfg.botsOwnFaction))
+            return;
+        Player* player = spell->GetCaster() ? spell->GetCaster()->ToPlayer() : nullptr;
+        SpellInfo const* info = spell->GetSpellInfo();
+        if (!player || !info || !info->HasAura(SPELL_AURA_MOUNTED) || !RefuseMount(player, info->Id))
+            return;
+        res = SPELL_FAILED_DONT_REPORT;
+        if (!strict || IsBotSession(player))
+            return;
+        // one line, not one per click
+        MountRefusedNote* note = player->CustomData.GetDefault<MountRefusedNote>("TemucraftMountRefused");
+        uint64 now = uint64(GameTime::GetGameTimeMS().count());
+        if (now - note->lastMs < 3000)
+            return;
+        note->lastMs = now;
+        ChatHandler(player->GetSession()).SendSysMessage(TemucraftModuleText("mod-temucraft-account-wide", player->GetSession(), 21,
+            "|cff66ccff[Account]|r That mount belongs to the other faction. (.temucraft settings othermounts, if your server allows it)"));
+    }
+};
+
 void AddTemucraftAccountCollectionsScripts()
 {
+    new TemucraftAccountCollections_MountCheck();
     new TemucraftAccountCollections_Player();
     new TemucraftAccountCollections_Creature();
     new TemucraftAccountCollections_World();
