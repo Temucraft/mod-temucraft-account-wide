@@ -59,8 +59,8 @@ namespace
     {
         std::string head = scope + "~" + key;
         TemucraftAddonSend(player, PREFIX, "B~" + head);
-        for (size_t at = 0; at < value.size(); at += CHUNK)
-            TemucraftAddonSend(player, PREFIX, "D~" + head + "~" + value.substr(at, CHUNK));
+        for (std::string const& piece : TemucraftUtf8Pieces(value, CHUNK))
+            TemucraftAddonSend(player, PREFIX, "D~" + head + "~" + piece);
         TemucraftAddonSend(player, PREFIX, "E~" + head);
     }
 
